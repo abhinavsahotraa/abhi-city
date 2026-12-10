@@ -7,7 +7,7 @@ import { GameMode } from '../types/game';
 import { audioEngine } from '../services/audio';
 
 export const CreateRoomPage: React.FC = () => {
-  const { maps, user, profile, guestName, guestCharId, guestCustomization, socket, showToast } = useApp();
+  const { maps, guestName, guestCharId, guestCustomization, socket, showToast } = useApp();
   const navigate = useNavigate();
   const [params] = useSearchParams();
 
@@ -16,7 +16,7 @@ export const CreateRoomPage: React.FC = () => {
 
   const [mode, setMode] = useState<GameMode>(initialMode);
   const [mapId, setMapId] = useState<string>(initialMap);
-  const [maxPlayers, setMaxPlayers] = useState<number>(6);
+  const [maxPlayers, setMaxPlayers] = useState<number>(8);
   const [startingMoney, setStartingMoney] = useState<number>(1500);
   const [turnTimeSeconds, setTurnTimeSeconds] = useState<number>(60);
   const [botCount, setBotCount] = useState<number>(initialMode === 'bot_practice' ? 3 : 0);
@@ -25,13 +25,12 @@ export const CreateRoomPage: React.FC = () => {
   const [vacationPoolEnabled, setVacationPoolEnabled] = useState<boolean>(true);
   const [creating, setCreating] = useState(false);
 
-  const activeCharId = profile?.selectedCharacterId || guestCharId;
-  const activeCustom = profile?.customization || guestCustomization;
-  const activeName = profile?.nickname || user?.username || guestName;
-
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!socket) return;
+    if (!socket) {
+      showToast('Connecting to game server...', 'error');
+      return;
+    }
     audioEngine.unlock();
     audioEngine.playSfx('click');
     setCreating(true);
@@ -41,9 +40,9 @@ export const CreateRoomPage: React.FC = () => {
       {
         mapId,
         mode,
-        displayName: activeName,
-        characterId: activeCharId,
-        customization: activeCustom,
+        displayName: guestName,
+        characterId: guestCharId,
+        customization: guestCustomization,
         rules: {
           maxPlayers,
           startingMoney,
@@ -73,7 +72,9 @@ export const CreateRoomPage: React.FC = () => {
         <form onSubmit={handleCreate} className="rounded-3xl border border-white/15 bg-[#17223B]/80 p-6 sm:p-8 shadow-2xl space-y-6">
           <div>
             <h1 className="font-display text-3xl font-black text-white">Create Match Room</h1>
-            <p className="text-sm text-slate-400 mt-1">Configure map, game mode, player slots, bots, and house rules.</p>
+            <p className="text-sm text-slate-400 mt-1">
+              Playing as <span className="text-[#19D3AE] font-bold">{guestName}</span> • Configure map, mode, bots, and house rules.
+            </p>
           </div>
 
           {/* Game Mode */}
@@ -83,7 +84,7 @@ export const CreateRoomPage: React.FC = () => {
               {[
                 { id: 'private', label: 'Private', icon: Lock },
                 { id: 'public', label: 'Public', icon: Globe },
-                { id: 'friends', label: 'Friends', icon: Users },
+                { id: 'friends', label: 'Friends Invite', icon: Users },
                 { id: 'bot_practice', label: 'Bot Practice', icon: Bot },
                 { id: 'team', label: 'Team Mode', icon: Swords },
               ].map((m) => {

@@ -18,9 +18,7 @@ interface PublicRoomSummary {
 
 export const HomeDashboardPage: React.FC = () => {
   const {
-    user,
-    profile,
-    stats,
+    guestSession,
     characters,
     maps,
     guestName,
@@ -32,10 +30,6 @@ export const HomeDashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
-
-  const activeCharId = profile?.selectedCharacterId || guestCharId;
-  const activeCustom = profile?.customization || guestCustomization;
-  const activeName = profile?.nickname || user?.username || guestName;
 
   const fetchRooms = async () => {
     setLoadingRooms(true);
@@ -62,9 +56,9 @@ export const HomeDashboardPage: React.FC = () => {
       {
         mapId: maps[0]?.id || 'mr_worldwide',
         mode: 'bot_practice',
-        displayName: activeName,
-        characterId: activeCharId,
-        customization: activeCustom,
+        displayName: guestName,
+        characterId: guestCharId,
+        customization: guestCustomization,
         rules: { botCount: 3, maxPlayers: 4 },
       },
       (res: any) => {
@@ -81,9 +75,9 @@ export const HomeDashboardPage: React.FC = () => {
       'join-room',
       {
         roomCode: code,
-        displayName: activeName,
-        characterId: activeCharId,
-        customization: activeCustom,
+        displayName: guestName,
+        characterId: guestCharId,
+        customization: guestCustomization,
       },
       (res: any) => {
         if (res?.ok) navigate(`/lobby/${code}`);
@@ -96,46 +90,40 @@ export const HomeDashboardPage: React.FC = () => {
     <div className="min-h-screen bg-[#101827] text-white">
       <Navbar />
       <main className="mx-auto max-w-7xl px-4 sm:px-6 py-8 space-y-8">
-        {/* Player Welcome Card */}
+        {/* Guest Identity Banner */}
         <section className="flex flex-col md:flex-row md:items-center justify-between gap-6 rounded-3xl border border-white/10 bg-gradient-to-r from-[#17223B] via-[#17223B] to-[#1D2D4D] p-6 shadow-xl">
           <div className="flex items-center gap-4">
-            <CharacterAvatar characterId={activeCharId} characters={characters} customization={activeCustom} size={76} />
+            <CharacterAvatar
+              characterId={guestCharId}
+              characters={characters}
+              customization={guestCustomization}
+              size={76}
+            />
             <div>
               <div className="text-xs font-extrabold uppercase tracking-wider text-[#19D3AE]">
-                {user ? 'Registered Tycoon' : 'Guest Mode'}
+                Active Guest Session {guestSession?.guestId ? `• ${guestSession.guestId}` : ''}
               </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-black text-white">{activeName}</h1>
-              {stats ? (
-                <div className="flex flex-wrap gap-3 text-xs text-slate-300 mt-1">
-                  <span>{stats.gamesPlayed} Played</span>
-                  <span className="text-[#FFC857] font-bold">{stats.gamesWon} Wins ({stats.winPercentage}%)</span>
-                  <span className="text-[#19D3AE] font-bold">${stats.totalEarnings.toLocaleString()} Earned</span>
-                </div>
-              ) : (
-                <p className="text-xs text-slate-400 mt-1">
-                  <Link to="/register" className="text-[#FFC857] font-bold hover:underline">
-                    Create an account
-                  </Link>{' '}
-                  to save match history and add friends!
-                </p>
-              )}
+              <h1 className="font-display text-2xl sm:text-3xl font-black text-white">{guestName}</h1>
+              <p className="text-xs text-slate-300 mt-1">
+                Free Guest Mode active — your nickname & character persist in browser storage across refreshes while the server session is active.
+              </p>
             </div>
           </div>
 
           <div className="flex flex-wrap gap-2.5">
             <Link
-              to="/characters"
+              to="/play"
               onClick={() => audioEngine.playSfx('click')}
-              className="flex items-center gap-2 rounded-2xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-bold text-white hover:bg-white/10 transition"
+              className="flex items-center gap-2 rounded-2xl border border-[#19D3AE]/40 bg-[#19D3AE]/15 px-4 py-2.5 text-sm font-bold text-[#19D3AE] hover:bg-[#19D3AE]/25 transition"
             >
-              <Smile className="w-4 h-4 text-[#FFC857]" /> Customize Avatar
+              <Smile className="w-4 h-4" /> Edit Guest / Avatar
             </Link>
             <Link
               to="/maps"
               onClick={() => audioEngine.playSfx('click')}
               className="flex items-center gap-2 rounded-2xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-bold text-white hover:bg-white/10 transition"
             >
-              <Compass className="w-4 h-4 text-[#19D3AE]" /> Browse Maps
+              <Compass className="w-4 h-4 text-[#FFC857]" /> Browse Maps
             </Link>
           </div>
         </section>
@@ -149,7 +137,7 @@ export const HomeDashboardPage: React.FC = () => {
           >
             <PlusCircle className="w-8 h-8 text-[#19D3AE]" />
             <h2 className="font-display text-xl font-black text-white">Create Room</h2>
-            <p className="text-xs text-slate-300">Host a Private, Public, Friends, or Team Mode match with custom rules.</p>
+            <p className="text-xs text-slate-300">Host a Private, Public, Friends Invite, or Team Mode match with custom rules.</p>
           </Link>
 
           <Link

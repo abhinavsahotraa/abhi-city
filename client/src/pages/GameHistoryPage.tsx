@@ -1,45 +1,82 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { History, Trophy } from 'lucide-react';
+import { History, Info, RefreshCw, Trophy } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { useApp } from '../context/AppContext';
 import { apiRequest } from '../services/api';
-import { MatchHistoryRecord } from '../types/game';
+import { CharacterAvatar } from '../characters/CharacterAvatar';
+
+interface SessionHistoryItem {
+  gameId: string;
+  roomCode: string;
+  mapId: string;
+  mode: string;
+  winnerName: string;
+  winnerCharacterId: string;
+  durationSeconds: number;
+  endedAt: number;
+  rankings: Array<{
+    playerKey: string;
+    displayName: string;
+    characterId: string;
+    placement: number;
+    finalCash: number;
+    finalNetWorth: number;
+    propertiesOwned: number;
+    won: boolean;
+  }>;
+}
 
 export const GameHistoryPage: React.FC = () => {
-  const { user, maps } = useApp();
-  const [history, setHistory] = useState<MatchHistoryRecord[]>([]);
+  const { maps, characters } = useApp();
+  const [history, setHistory] = useState<SessionHistoryItem[]>([]);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    if (!user) return;
+  const loadHistory = async () => {
     setLoading(true);
-    apiRequest<{ history: MatchHistoryRecord[] }>('/profile')
-      .then((res) => setHistory(res.history || []))
-      .finally(() => setLoading(false));
-  }, [user]);
+    try {
+      const res = await apiRequest<{ history: SessionHistoryItem[] }>('/guest/history');
+      setHistory(res.history || []);
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadHistory();
+  }, []);
 
   return (
     <div className="min-h-screen bg-[#101827] text-white">
       <Navbar />
       <main className="mx-auto max-w-5xl px-4 sm:px-6 py-8 space-y-6">
-        <div className="flex items-center gap-3">
-          <History className="w-7 h-7 text-[#19D3AE]" />
-          <h1 className="font-display text-3xl font-black text-white">Match History</h1>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <History className="w-7 h-7 text-[#19D3AE]" />
+            <h1 className="font-display text-3xl font-black text-white">Server Session History</h1>
+          </div>
+          <button
+            type="button"
+            onClick={loadHistory}
+            className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-white/10"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </button>
         </div>
 
-        {!user ? (
-          <div className="rounded-3xl border border-white/10 bg-[#17223B]/60 p-8 text-center space-y-3">
-            <p className="text-sm text-slate-300">Log in to view your completed Abhi City matches.</p>
-            <Link to="/login" className="inline-block rounded-xl bg-[#19D3AE] px-5 py-2.5 text-sm font-black text-[#101827]">
-              Log In
-            </Link>
-          </div>
-        ) : loading ? (
-          <p className="text-sm text-slate-400">Loading match records...</p>
+        <div className="rounded-2xl border border-white/10 bg-[#17223B]/60 p-4 flex items-center gap-3 text-xs text-slate-300">
+          <Info className="w-4 h-4 text-[#FFC857] shrink-0" />
+          <span>
+            Showing matches completed during the current in-memory server session. Permanent cross-restart history is disabled in Free Guest Mode.
+          </span>
+        </div>
+
+        {loading ? (
+          <p className="text-sm text-slate-400">Loading session matches...</p>
         ) : history.length === 0 ? (
           <div className="rounded-3xl border border-white/10 bg-[#17223B]/60 p-8 text-center text-sm text-slate-400">
-            No completed matches recorded yet. Finish a game to log your results here!
+            No completed matches recorded in this server session yet. Finish a match to see the leaderboard here!
           </div>
         ) : (
           <div className="space-y-3">
@@ -49,29 +86,26 @@ export const GameHistoryPage: React.FC = () => {
               const secs = item.durationSeconds % 60;
               return (
                 <div
-                  key={item.id}
+                  key={item.gameId}
                   className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#17223B]/70 p-4"
                 >
                   <div className="flex items-center gap-3">
-                    <div
-                      className={`flex h-10 w-10 items-center justify-center rounded-xl font-display font-black ${
-                        item.won ? 'bg-[#FFC857]/20 text-[#FFC857]' : 'bg-white/10 text-slate-300'
-                      }`}
-                    >
-                      {item.won ? <Trophy className="w-5 h-5" /> : `#${item.placement}`}
-                    </div>
+                    <CharacterAvatar characterId={item.winnerCharacterId} characters={characters} size={44} />
                     <div>
-                      <div className="font-bold text-white">
-                        {mapName} • {item.won ? 'Victory' : `Rank #${item.placement}`}
+                      <div className="flex items-center gap-2 font-bold text-white">
+                        <Trophy className="w-4 h-4 text-[#FFC857]" />
+                        {item.winnerName} won on {mapName}
                       </div>
                       <div className="text-xs text-slate-400">
-                        Duration: {mins}m {secs}s • {item.propertiesOwned} properties owned
+                        Room {item.roomCode} • {item.rankings.length} players • {mins}m {secs}s
                       </div>
                     </div>
                   </div>
-                  <div className="text-left sm:text-right">
-                    <div className="text-sm font-black text-[#19D3AE]">${item.finalNetWorth.toLocaleString()} Net Worth</div>
-                    <div className="text-xs text-slate-400">Final Cash: ${item.finalCash.toLocaleString()}</div>
+                  <div className="text-left sm:text-right text-xs text-slate-300">
+                    Top Net Worth:{' '}
+                    <span className="font-black text-[#19D3AE]">
+                      ${(item.rankings[0]?.finalNetWorth || 0).toLocaleString()}
+                    </span>
                   </div>
                 </div>
               );

@@ -5,7 +5,7 @@ interface Props {
   characterId: string;
   characters?: CharacterDefinition[];
   customization?: Partial<CharacterCustomization>;
-  size?: number;
+  size?: number | 'full';
   className?: string;
   showRing?: boolean;
 }
@@ -193,14 +193,16 @@ export const CharacterAvatar: React.FC<Props> = ({
     };
   }, [characterId, src, hatColor, hairColor, accessoryColor, hasCustomOverrides, def]);
 
+  const ringWidth = size === 'full' ? '1.5px' : size <= 20 ? '1.5px' : '2.5px';
+
   return (
     <div
-      className={`relative inline-flex items-center justify-center rounded-full shrink-0 select-none ${className}`}
+      className={`relative inline-flex items-center justify-center rounded-full shrink-0 aspect-square select-none ${className}`}
       style={{
-        width: size,
-        height: size,
+        width: size === 'full' ? '100%' : size,
+        height: size === 'full' ? '100%' : size,
         background: showRing ? `radial-gradient(circle, rgba(16,24,39,0.92) 55%, ${ringColor}33 100%)` : 'transparent',
-        boxShadow: showRing ? `0 0 0 2.5px ${ringColor}, 0 6px 16px rgba(0,0,0,0.45)` : undefined,
+        boxShadow: showRing ? `0 0 0 ${ringWidth} ${ringColor}, 0 4px 10px rgba(0,0,0,0.45)` : undefined,
       }}
     >
       <img

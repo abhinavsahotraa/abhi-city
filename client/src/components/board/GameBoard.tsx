@@ -225,25 +225,45 @@ export const GameBoard: React.FC<GameBoardProps> = ({
                 </div>
               )}
 
-              {/* Player Tokens on this Tile */}
+              {/* Player Tokens on this Tile (non-overlapping grid for 1-8 players) */}
               {occupants.length > 0 && (
-                <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-0.5 p-0.5 pointer-events-none">
-                  {occupants.map((p) => (
-                    <motion.div
-                      key={p.playerKey}
-                      layoutId={`token-${p.playerKey}`}
-                      transition={{ type: 'spring', stiffness: 320, damping: 26 }}
-                      className="pointer-events-none"
-                    >
-                      <CharacterAvatar
-                        characterId={p.characterId}
-                        characters={characters}
-                        customization={p.customization}
-                        size={occupants.length > 2 ? 18 : 24}
-                        className="sm:scale-110"
-                      />
-                    </motion.div>
-                  ))}
+                <div
+                  className={`absolute inset-0 z-20 p-0.5 pointer-events-none grid place-items-center ${
+                    occupants.length === 1
+                      ? 'grid-cols-1 grid-rows-1'
+                      : occupants.length === 2
+                        ? 'grid-cols-2 grid-rows-1 gap-0.5'
+                        : occupants.length <= 4
+                          ? 'grid-cols-2 grid-rows-2 gap-0.5'
+                          : 'grid-cols-4 grid-rows-2 gap-px sm:gap-0.5'
+                  }`}
+                >
+                  {occupants.map((p) => {
+                    const tokenSizeClass =
+                      occupants.length === 1
+                        ? 'w-[20px] sm:w-[28px]'
+                        : occupants.length === 2
+                          ? 'w-[14px] sm:w-[21px]'
+                          : occupants.length <= 4
+                            ? 'w-[12px] sm:w-[18px]'
+                            : 'w-full max-w-[10px] sm:max-w-[15px]';
+                    return (
+                      <motion.div
+                        key={p.playerKey}
+                        layoutId={`token-${p.playerKey}`}
+                        transition={{ type: 'spring', stiffness: 320, damping: 26 }}
+                        title={p.displayName}
+                        className={`pointer-events-none aspect-square ${tokenSizeClass}`}
+                      >
+                        <CharacterAvatar
+                          characterId={p.characterId}
+                          characters={characters}
+                          customization={p.customization}
+                          size="full"
+                        />
+                      </motion.div>
+                    );
+                  })}
                 </div>
               )}
             </button>

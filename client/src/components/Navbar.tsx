@@ -7,7 +7,6 @@ import {
   Menu,
   Settings,
   Users,
-  UserCircle2,
   Volume2,
   VolumeX,
   X,
@@ -17,9 +16,11 @@ import { AbhiCityLogo } from './CityDoodles';
 import { useApp } from '../context/AppContext';
 import { CharacterAvatar } from '../characters/CharacterAvatar';
 import { audioEngine } from '../services/audio';
+import { ConnectionBanner } from './ConnectionBanner';
 
 export const Navbar: React.FC = () => {
-  const { user, profile, characters, guestName, guestCharId, guestCustomization, soundPrefs, updateSoundPrefs } = useApp();
+  const { characters, guestName, guestCharId, guestCustomization, connectionStatus, soundPrefs, updateSoundPrefs } =
+    useApp();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -27,17 +28,21 @@ export const Navbar: React.FC = () => {
     { to: '/dashboard', label: 'Play', icon: LayoutDashboard },
     { to: '/maps', label: 'Maps', icon: Compass },
     { to: '/characters', label: 'Characters', icon: Smile },
-    { to: '/friends', label: 'Friends', icon: Users },
-    { to: '/history', label: 'History', icon: History },
+    { to: '/friends', label: 'Invite', icon: Users },
+    { to: '/history', label: 'Session Log', icon: History },
     { to: '/settings', label: 'Settings', icon: Settings },
   ];
 
-  const activeCharId = profile?.selectedCharacterId || guestCharId;
-  const activeCustom = profile?.customization || guestCustomization;
-  const activeName = profile?.nickname || user?.username || guestName;
+  const statusDot =
+    connectionStatus === 'connected'
+      ? 'bg-[#19D3AE]'
+      : connectionStatus === 'disconnected'
+        ? 'bg-rose-500'
+        : 'bg-[#FFC857] animate-pulse';
 
   return (
     <header className="sticky top-0 z-40 border-b border-white/10 bg-[#101827]/85 backdrop-blur-xl">
+      <ConnectionBanner />
       <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3">
         <Link to="/" onClick={() => audioEngine.playSfx('click')}>
           <AbhiCityLogo />
@@ -67,11 +72,16 @@ export const Navbar: React.FC = () => {
         </nav>
 
         <div className="flex items-center gap-2.5">
+          <div className="hidden sm:flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] font-bold text-slate-300">
+            <span className={`w-2 h-2 rounded-full ${statusDot}`} />
+            {connectionStatus === 'connected' ? 'Live' : connectionStatus === 'reconnecting' ? 'Reconnecting' : 'Offline'}
+          </div>
+
           <button
             type="button"
             onClick={() => {
               audioEngine.playSfx('click');
-              void updateSoundPrefs({ isMuted: !soundPrefs.isMuted });
+              updateSoundPrefs({ isMuted: !soundPrefs.isMuted });
             }}
             aria-label={soundPrefs.isMuted ? 'Unmute audio' : 'Mute audio'}
             className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 hover:border-[#19D3AE]/50 hover:text-white transition"
@@ -79,40 +89,20 @@ export const Navbar: React.FC = () => {
             {soundPrefs.isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-[#19D3AE]" />}
           </button>
 
-          {user ? (
-            <Link
-              to="/profile"
-              onClick={() => audioEngine.playSfx('click')}
-              className="flex items-center gap-2.5 rounded-xl border border-white/10 bg-white/5 px-2.5 py-1.5 hover:border-[#19D3AE]/50 transition"
-            >
-              <CharacterAvatar
-                characterId={activeCharId}
-                characters={characters}
-                customization={activeCustom}
-                size={30}
-              />
-              <span className="hidden sm:inline text-sm font-semibold text-white max-w-[110px] truncate">
-                {activeName}
-              </span>
-            </Link>
-          ) : (
-            <div className="hidden sm:flex items-center gap-2">
-              <Link
-                to="/login"
-                onClick={() => audioEngine.playSfx('click')}
-                className="rounded-xl border border-white/15 px-3.5 py-2 text-sm font-semibold text-slate-200 hover:bg-white/10 transition"
-              >
-                Log In
-              </Link>
-              <Link
-                to="/register"
-                onClick={() => audioEngine.playSfx('click')}
-                className="rounded-xl bg-gradient-to-r from-[#19D3AE] to-[#10B981] px-4 py-2 text-sm font-bold text-[#101827] shadow-[0_0_20px_rgba(25,211,174,0.3)] hover:brightness-110 transition"
-              >
-                Sign Up
-              </Link>
-            </div>
-          )}
+          <Link
+            to="/play"
+            onClick={() => audioEngine.playSfx('click')}
+            className="flex items-center gap-2 rounded-xl border border-[#19D3AE]/35 bg-[#19D3AE]/10 px-2.5 py-1.5 hover:border-[#19D3AE] transition"
+            title="Edit Guest Profile"
+          >
+            <CharacterAvatar
+              characterId={guestCharId}
+              characters={characters}
+              customization={guestCustomization}
+              size={30}
+            />
+            <span className="hidden sm:inline text-sm font-bold text-white max-w-[115px] truncate">{guestName}</span>
+          </Link>
 
           <button
             type="button"
@@ -148,24 +138,13 @@ export const Navbar: React.FC = () => {
               </Link>
             );
           })}
-          {!user && (
-            <div className="grid grid-cols-2 gap-2 pt-2">
-              <Link
-                to="/login"
-                onClick={() => setMobileOpen(false)}
-                className="flex items-center justify-center gap-1.5 rounded-xl border border-white/15 py-2.5 text-sm font-semibold text-white"
-              >
-                <UserCircle2 className="w-4 h-4" /> Log In
-              </Link>
-              <Link
-                to="/register"
-                onClick={() => setMobileOpen(false)}
-                className="flex items-center justify-center rounded-xl bg-[#19D3AE] py-2.5 text-sm font-bold text-[#101827]"
-              >
-                Sign Up
-              </Link>
-            </div>
-          )}
+          <Link
+            to="/play"
+            onClick={() => setMobileOpen(false)}
+            className="flex items-center justify-center rounded-xl bg-[#19D3AE] py-2.5 text-sm font-black text-[#101827] mt-2"
+          >
+            Edit Guest Identity ({guestName})
+          </Link>
         </div>
       )}
     </header>

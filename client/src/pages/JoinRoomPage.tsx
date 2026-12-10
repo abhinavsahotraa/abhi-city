@@ -7,15 +7,12 @@ import { audioEngine } from '../services/audio';
 
 export const JoinRoomPage: React.FC = () => {
   const { roomCode: paramCode } = useParams<{ roomCode?: string }>();
-  const { user, profile, guestName, guestCharId, guestCustomization, socket, showToast } = useApp();
+  const { guestName, guestCharId, guestCustomization, socket, saveGuestIdentity, showToast } = useApp();
   const navigate = useNavigate();
 
   const [code, setCode] = useState(paramCode?.toUpperCase() || '');
-  const [nickname, setNickname] = useState(profile?.nickname || user?.username || guestName);
+  const [nickname, setNickname] = useState(guestName);
   const [joining, setJoining] = useState(false);
-
-  const activeCharId = profile?.selectedCharacterId || guestCharId;
-  const activeCustom = profile?.customization || guestCustomization;
 
   useEffect(() => {
     if (paramCode) {
@@ -23,25 +20,37 @@ export const JoinRoomPage: React.FC = () => {
     }
   }, [paramCode]);
 
-  const handleJoin = (e: React.FormEvent) => {
+  useEffect(() => {
+    setNickname(guestName);
+  }, [guestName]);
+
+  const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!socket) return;
+    if (!socket) {
+      showToast('Connecting to game server...', 'error');
+      return;
+    }
     const cleanCode = code.trim().toUpperCase();
-    if (cleanCode.length < 4) {
-      showToast('Enter a valid room code.', 'error');
+    if (!/^[A-Z0-9]{4,10}$/.test(cleanCode)) {
+      showToast('Enter a valid 4–10 character alphanumeric room code.', 'error');
       return;
     }
     audioEngine.unlock();
     audioEngine.playSfx('click');
     setJoining(true);
 
+    const cleanName = nickname.trim().slice(0, 24) || 'GuestTycoon';
+    if (cleanName !== guestName) {
+      await saveGuestIdentity(cleanName, guestCharId, guestCustomization, true);
+    }
+
     socket.emit(
       'join-room',
       {
         roomCode: cleanCode,
-        displayName: nickname.trim() || 'Player',
-        characterId: activeCharId,
-        customization: activeCustom,
+        displayName: cleanName,
+        characterId: guestCharId,
+        customization: guestCustomization,
       },
       (res: any) => {
         setJoining(false);
@@ -86,20 +95,19 @@ export const JoinRoomPage: React.FC = () => {
             />
           </div>
 
-          {!user && (
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                Guest Nickname
-              </label>
-              <input
-                type="text"
-                maxLength={24}
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
-                className="w-full rounded-xl border border-white/15 bg-[#101827] px-4 py-2.5 text-sm font-bold text-white outline-none focus:border-[#19D3AE]"
-              />
-            </div>
-          )}
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+              Guest Nickname
+            </label>
+            <input
+              type="text"
+              minLength={2}
+              maxLength={24}
+              value={nickname}
+              onChange={(e) => setNickname(e.target.value)}
+              className="w-full rounded-xl border border-white/15 bg-[#101827] px-4 py-2.5 text-sm font-bold text-white outline-none focus:border-[#19D3AE]"
+            />
+          </div>
 
           <button
             type="submit"

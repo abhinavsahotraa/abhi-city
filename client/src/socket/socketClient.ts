@@ -1,31 +1,36 @@
 import { io, Socket } from 'socket.io-client';
-import { getOrCreateGuestKey, getStoredToken } from '../services/api';
+import { getStoredGuestSession, StoredGuestSession } from '../services/api';
 
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || window.location.origin;
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL
+  ? import.meta.env.VITE_SOCKET_URL.replace(/\/+$/, '')
+  : window.location.origin;
 
 let socketInstance: Socket | null = null;
 
-export function getSocket(guestName?: string): Socket {
+export function getSocket(session?: StoredGuestSession | null): Socket {
   if (!socketInstance) {
+    const active = session || getStoredGuestSession();
     socketInstance = io(SOCKET_URL, {
       auth: {
-        token: getStoredToken(),
-        playerKey: getOrCreateGuestKey(),
-        guestName: guestName || localStorage.getItem('abhi_city_guest_name') || undefined,
+        sessionToken: active?.sessionToken,
+        guestName: active?.nickname,
+        characterId: active?.characterId,
+        customization: active?.customization,
       },
       autoConnect: true,
       reconnection: true,
-      reconnectionAttempts: 15,
-      reconnectionDelay: 800,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
     });
   }
   return socketInstance;
 }
 
-export function reconnectSocketWithAuth(guestName?: string): Socket {
+export function reconnectSocketWithSession(session?: StoredGuestSession | null): Socket {
   if (socketInstance) {
     socketInstance.disconnect();
     socketInstance = null;
   }
-  return getSocket(guestName);
+  return getSocket(session);
 }

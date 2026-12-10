@@ -29,9 +29,10 @@ import {
 import { getMapById } from '../game/maps/index.js';
 import { CHARACTERS } from '../config/characters.js';
 import { runBotStep } from '../game/bot.js';
-import { dbRepo } from '../database/repository.js';
+import { sanitizeCustomization, sanitizeNickname } from '../game/guestStore.js';
 
 const TOKEN_COLORS = ['#19D3AE', '#FFC857', '#8B5CF6', '#F43F5E', '#38BDF8', '#22C55E', '#FB923C', '#EC4899'];
+const SAFE_ROOM_CODE_RE = /^[A-Z0-9]{4,10}$/;
 
 export interface ChatMessageItem {
   id: string;
@@ -45,11 +46,40 @@ export interface ChatMessageItem {
   timestamp: number;
 }
 
+export interface RoomInvitationRecord {
+  roomCode: string;
+  hostKey: string;
+  mapId: string;
+  mode: GameMode;
+  createdAt: number;
+}
+
+export interface SessionGameHistoryEntry {
+  gameId: string;
+  roomCode: string;
+  mapId: string;
+  mode: GameMode;
+  winnerName: string;
+  winnerCharacterId: string;
+  durationSeconds: number;
+  endedAt: number;
+  rankings: Array<{
+    playerKey: string;
+    displayName: string;
+    characterId: string;
+    placement: number;
+    finalCash: number;
+    finalNetWorth: number;
+    propertiesOwned: number;
+    won: boolean;
+  }>;
+}
+
 interface ManagedRoom {
   lobby: RoomLobbyState;
   game: ActiveGameState | null;
   chat: ChatMessageItem[];
-  persistedResult: boolean;
+  recordedInSession: boolean;
   lastBotStepAt: number;
 }
 
@@ -64,8 +94,10 @@ function generateRoomCode(): string {
 
 export class RoomManager {
   private rooms = new Map<string, ManagedRoom>();
-  private socketToSession = new Map<string, { roomCode: string; playerKey: string }>();
+  private connectedPlayers = new Map<string, { socketId: string; roomCode: string; playerKey: string }>();
   private playerKeyToSocket = new Map<string, string>();
+  private roomInvitations = new Map<string, RoomInvitationRecord>();
+  private sessionGameHistory: SessionGameHistoryEntry[] = [];
   private io: Server | null = null;
   private ticker: NodeJS.Timeout | null = null;
 
@@ -81,6 +113,22 @@ export class RoomManager {
       clearInterval(this.ticker);
       this.ticker = null;
     }
+  }
+
+  getRoomCount(): number {
+    return this.rooms.size;
+  }
+
+  getConnectedPlayerCount(): number {
+    return this.connectedPlayers.size;
+  }
+
+  getSessionGameHistory(): SessionGameHistoryEntry[] {
+    return [...this.sessionGameHistory].reverse();
+  }
+
+  getInvitation(roomCode: string): RoomInvitationRecord | undefined {
+    return this.roomInvitations.get(roomCode.toUpperCase().trim());
   }
 
   getPublicLobbyList() {
@@ -109,7 +157,9 @@ export class RoomManager {
   }
 
   getRoom(roomCode: string): ManagedRoom | undefined {
-    return this.rooms.get(roomCode.toUpperCase());
+    const clean = roomCode.toUpperCase().trim();
+    if (!SAFE_ROOM_CODE_RE.test(clean)) return undefined;
+    return this.rooms.get(clean);
   }
 
   private pickAvailableCharacter(existing: RoomPlayerInfo[], preferredId?: string): string {
@@ -123,13 +173,15 @@ export class RoomManager {
 
   private pickAvailableColor(existing: RoomPlayerInfo[], preferred?: string): string {
     if (preferred && !existing.some((p) => p.tokenColor === preferred)) return preferred;
-    return TOKEN_COLORS.find((c) => !existing.some((p) => p.tokenColor === c)) ?? TOKEN_COLORS[existing.length % TOKEN_COLORS.length];
+    return (
+      TOKEN_COLORS.find((c) => !existing.some((p) => p.tokenColor === c)) ??
+      TOKEN_COLORS[existing.length % TOKEN_COLORS.length]
+    );
   }
 
   createRoom(params: {
     socketId: string;
     playerKey: string;
-    userId: number | null;
     displayName: string;
     characterId?: string;
     customization?: CharacterCustomization;
@@ -137,33 +189,46 @@ export class RoomManager {
     mode: GameMode;
     rules?: Partial<GameRulesConfig>;
   }): ManagedRoom {
+    // Ensure player leaves any previous room socket binding cleanly
+    this.leaveRoom(params.socketId);
+
     let roomCode = generateRoomCode();
     while (this.rooms.has(roomCode)) roomCode = generateRoomCode();
 
     const map = getMapById(params.mapId);
+    const allowedModes: GameMode[] = ['public', 'private', 'friends', 'bot_practice', 'team'];
+    const mode: GameMode = allowedModes.includes(params.mode) ? params.mode : 'private';
+
     const rules: GameRulesConfig = {
-      startingMoney: params.rules?.startingMoney ?? map.startingMoney,
-      startSalary: params.rules?.startSalary ?? map.startSalary,
-      turnTimeSeconds: params.rules?.turnTimeSeconds ?? 60,
+      startingMoney: Math.min(10000, Math.max(500, Number(params.rules?.startingMoney) || map.startingMoney)),
+      startSalary: Math.min(1000, Math.max(50, Number(params.rules?.startSalary) || map.startSalary)),
+      turnTimeSeconds: Math.min(180, Math.max(20, Number(params.rules?.turnTimeSeconds) || 60)),
       doubleRentOnFullSet: params.rules?.doubleRentOnFullSet ?? true,
       vacationPoolEnabled: params.rules?.vacationPoolEnabled ?? true,
-      prisonFine: params.rules?.prisonFine ?? 50,
+      prisonFine: Math.min(500, Math.max(25, Number(params.rules?.prisonFine) || 50)),
       allowAuction: params.rules?.allowAuction ?? false,
-      maxPlayers: Math.min(8, Math.max(2, params.rules?.maxPlayers ?? 6)),
-      botCount: Math.min(7, Math.max(0, params.rules?.botCount ?? (params.mode === 'bot_practice' ? 3 : 0))),
-      botDifficulty: params.rules?.botDifficulty ?? 'balanced',
-      teamMode: params.mode === 'team' ? true : Boolean(params.rules?.teamMode),
+      maxPlayers: Math.min(8, Math.max(2, Number(params.rules?.maxPlayers) || 8)),
+      botCount: Math.min(
+        7,
+        Math.max(0, params.rules?.botCount !== undefined ? Number(params.rules.botCount) : mode === 'bot_practice' ? 3 : 0)
+      ),
+      botDifficulty:
+        params.rules?.botDifficulty === 'casual' || params.rules?.botDifficulty === 'shark'
+          ? params.rules.botDifficulty
+          : 'balanced',
+      teamMode: mode === 'team' ? true : Boolean(params.rules?.teamMode),
     };
 
     const charId = this.pickAvailableCharacter([], params.characterId);
-    const tokenColor = params.customization?.tokenRingColor ?? TOKEN_COLORS[0];
+    const safeCustom = sanitizeCustomization(params.customization, charId);
+    const tokenColor = safeCustom.tokenRingColor || TOKEN_COLORS[0];
 
     const hostPlayer: RoomPlayerInfo = {
       playerKey: params.playerKey,
-      userId: params.userId,
-      displayName: params.displayName,
+      userId: null,
+      displayName: sanitizeNickname(params.displayName),
       characterId: charId,
-      customization: params.customization ?? { tokenRingColor: tokenColor },
+      customization: safeCustom,
       tokenColor,
       teamIndex: rules.teamMode ? 0 : null,
       isBot: false,
@@ -174,7 +239,6 @@ export class RoomManager {
 
     const players: RoomPlayerInfo[] = [hostPlayer];
 
-    // Add initial bots if requested (e.g. Bot Practice)
     const botNames = ['Atlas Bot', 'Nova AI', 'Vegas Bot', 'Titan AI', 'Echo Bot', 'Midas AI', 'Apex Bot'];
     for (let i = 0; i < rules.botCount && players.length < rules.maxPlayers; i++) {
       const bChar = this.pickAvailableCharacter(players);
@@ -199,7 +263,7 @@ export class RoomManager {
       dbRoomId: null,
       hostKey: params.playerKey,
       mapId: map.id,
-      mode: params.mode,
+      mode,
       status: 'lobby',
       rules,
       players,
@@ -210,11 +274,18 @@ export class RoomManager {
       lobby,
       game: null,
       chat: [],
-      persistedResult: false,
+      recordedInSession: false,
       lastBotStepAt: 0,
     };
 
     this.rooms.set(roomCode, room);
+    this.roomInvitations.set(roomCode, {
+      roomCode,
+      hostKey: params.playerKey,
+      mapId: map.id,
+      mode,
+      createdAt: Date.now(),
+    });
     this.bindSocket(params.socketId, roomCode, params.playerKey);
     return room;
   }
@@ -223,26 +294,32 @@ export class RoomManager {
     roomCode: string;
     socketId: string;
     playerKey: string;
-    userId: number | null;
     displayName: string;
     characterId?: string;
     customization?: CharacterCustomization;
   }): { ok: boolean; error?: string; room?: ManagedRoom; reconnected?: boolean } {
     const code = params.roomCode.toUpperCase().trim();
+    if (!SAFE_ROOM_CODE_RE.test(code)) {
+      return { ok: false, error: 'Invalid room code format.' };
+    }
     const room = this.rooms.get(code);
     if (!room) {
-      return { ok: false, error: `Room "${code}" was not found.` };
+      return { ok: false, error: `Room "${code}" was not found (or server restarted).` };
     }
 
-    // Reconnection check (by playerKey or userId)
-    const existing = room.lobby.players.find(
-      (p) => p.playerKey === params.playerKey || (params.userId !== null && p.userId === params.userId)
-    );
+    // Reconnection check by authoritative server-issued playerKey
+    const existing = room.lobby.players.find((p) => p.playerKey === params.playerKey);
     if (existing) {
       existing.isConnected = true;
+      if (params.displayName) {
+        existing.displayName = sanitizeNickname(params.displayName, existing.displayName);
+      }
       if (room.game) {
         const gp = room.game.players.find((p) => p.playerKey === existing.playerKey);
-        if (gp) gp.isConnected = true;
+        if (gp) {
+          gp.isConnected = true;
+          gp.displayName = existing.displayName;
+        }
       }
       this.bindSocket(params.socketId, code, existing.playerKey);
       return { ok: true, room, reconnected: true };
@@ -256,13 +333,14 @@ export class RoomManager {
     }
 
     const charId = this.pickAvailableCharacter(room.lobby.players, params.characterId);
-    const color = this.pickAvailableColor(room.lobby.players, params.customization?.tokenRingColor);
+    const safeCustom = sanitizeCustomization(params.customization, charId);
+    const color = this.pickAvailableColor(room.lobby.players, safeCustom.tokenRingColor);
     const newPlayer: RoomPlayerInfo = {
       playerKey: params.playerKey,
-      userId: params.userId,
-      displayName: params.displayName,
+      userId: null,
+      displayName: sanitizeNickname(params.displayName),
       characterId: charId,
-      customization: params.customization ?? { tokenRingColor: color },
+      customization: { ...safeCustom, tokenRingColor: color },
       tokenColor: color,
       teamIndex: room.lobby.rules.teamMode ? room.lobby.players.length % 2 : null,
       isBot: false,
@@ -277,18 +355,22 @@ export class RoomManager {
   }
 
   private bindSocket(socketId: string, roomCode: string, playerKey: string): void {
-    this.socketToSession.set(socketId, { roomCode, playerKey });
+    const oldSocket = this.playerKeyToSocket.get(playerKey);
+    if (oldSocket && oldSocket !== socketId) {
+      this.connectedPlayers.delete(oldSocket);
+    }
+    this.connectedPlayers.set(socketId, { socketId, roomCode, playerKey });
     this.playerKeyToSocket.set(playerKey, socketId);
   }
 
   getSession(socketId: string) {
-    return this.socketToSession.get(socketId);
+    return this.connectedPlayers.get(socketId);
   }
 
   handleDisconnect(socketId: string): void {
-    const sess = this.socketToSession.get(socketId);
+    const sess = this.connectedPlayers.get(socketId);
     if (!sess) return;
-    this.socketToSession.delete(socketId);
+    this.connectedPlayers.delete(socketId);
     if (this.playerKeyToSocket.get(sess.playerKey) === socketId) {
       this.playerKeyToSocket.delete(sess.playerKey);
     }
@@ -307,9 +389,12 @@ export class RoomManager {
   }
 
   leaveRoom(socketId: string): void {
-    const sess = this.socketToSession.get(socketId);
+    const sess = this.connectedPlayers.get(socketId);
     if (!sess) return;
-    this.socketToSession.delete(socketId);
+    this.connectedPlayers.delete(socketId);
+    if (this.playerKeyToSocket.get(sess.playerKey) === socketId) {
+      this.playerKeyToSocket.delete(sess.playerKey);
+    }
     const room = this.rooms.get(sess.roomCode);
     if (!room) return;
 
@@ -318,6 +403,7 @@ export class RoomManager {
       const humanCount = room.lobby.players.filter((p) => !p.isBot).length;
       if (humanCount === 0) {
         this.rooms.delete(sess.roomCode);
+        this.roomInvitations.delete(sess.roomCode);
         return;
       }
       if (room.lobby.hostKey === sess.playerKey) {
@@ -339,12 +425,35 @@ export class RoomManager {
     }
   }
 
+  syncGuestIdentityAcrossRoom(
+    socketId: string,
+    updates: { nickname: string; characterId: string; customization: CharacterCustomization }
+  ): void {
+    const sess = this.connectedPlayers.get(socketId);
+    if (!sess) return;
+    const room = this.rooms.get(sess.roomCode);
+    if (!room || room.lobby.status !== 'lobby') return;
+
+    const lp = room.lobby.players.find((p) => p.playerKey === sess.playerKey);
+    if (!lp) return;
+    lp.displayName = updates.nickname;
+    const takenByOther = room.lobby.players.some(
+      (p) => p.playerKey !== sess.playerKey && p.characterId === updates.characterId
+    );
+    if (!takenByOther || room.lobby.players.length > CHARACTERS.length) {
+      lp.characterId = updates.characterId;
+    }
+    lp.customization = updates.customization;
+    lp.tokenColor = updates.customization.tokenRingColor || lp.tokenColor;
+    this.io?.to(sess.roomCode).emit('room-updated', { room: room.lobby });
+  }
+
   toggleReady(roomCode: string, playerKey: string, ready?: boolean): { ok: boolean; error?: string } {
     const room = this.rooms.get(roomCode);
     if (!room || room.lobby.status !== 'lobby') return { ok: false, error: 'Room not in lobby.' };
     const p = room.lobby.players.find((pl) => pl.playerKey === playerKey);
     if (!p) return { ok: false, error: 'Player not found.' };
-    p.isReady = ready !== undefined ? ready : !p.isReady;
+    p.isReady = ready !== undefined ? Boolean(ready) : !p.isReady;
     this.io?.to(roomCode).emit('room-updated', { room: room.lobby });
     return { ok: true };
   }
@@ -370,8 +479,8 @@ export class RoomManager {
     if (!player) return { ok: false, error: 'Player not in room.' };
     player.characterId = characterId;
     if (customization) {
-      player.customization = customization;
-      player.tokenColor = customization.tokenRingColor || player.tokenColor;
+      player.customization = sanitizeCustomization(customization, characterId);
+      player.tokenColor = player.customization.tokenRingColor || player.tokenColor;
     }
     this.io?.to(roomCode).emit('room-updated', { room: room.lobby });
     return { ok: true };
@@ -393,7 +502,17 @@ export class RoomManager {
     const room = this.rooms.get(roomCode);
     if (!room || room.lobby.hostKey !== hostKey) return { ok: false, error: 'Only the host can change rules.' };
     if (room.lobby.status !== 'lobby') return { ok: false, error: 'Match already started.' };
-    room.lobby.rules = { ...room.lobby.rules, ...partial };
+    const requestedMax = Math.min(8, Math.max(2, Number(partial.maxPlayers ?? room.lobby.rules.maxPlayers)));
+    if (requestedMax < room.lobby.players.length) {
+      return { ok: false, error: `Cannot set max players below current player count (${room.lobby.players.length}).` };
+    }
+    room.lobby.rules = {
+      ...room.lobby.rules,
+      ...partial,
+      maxPlayers: requestedMax,
+      turnTimeSeconds: Math.min(180, Math.max(20, Number(partial.turnTimeSeconds ?? room.lobby.rules.turnTimeSeconds))),
+      startingMoney: Math.min(10000, Math.max(500, Number(partial.startingMoney ?? room.lobby.rules.startingMoney))),
+    };
     if (room.lobby.rules.teamMode) {
       room.lobby.players.forEach((p, idx) => {
         if (p.teamIndex === null) p.teamIndex = idx % 2;
@@ -438,7 +557,8 @@ export class RoomManager {
     const targetSocket = this.playerKeyToSocket.get(targetKey);
     if (targetSocket) {
       this.io?.to(targetSocket).emit('error-message', { message: 'You were removed from the lobby by the host.' });
-      this.socketToSession.delete(targetSocket);
+      this.connectedPlayers.delete(targetSocket);
+      this.playerKeyToSocket.delete(targetKey);
     }
     this.io?.to(roomCode).emit('room-updated', { room: room.lobby });
     return { ok: true };
@@ -452,7 +572,7 @@ export class RoomManager {
     }
     const target = room.lobby.players.find((p) => p.playerKey === targetKey);
     if (!target) return { ok: false, error: 'Player not found.' };
-    target.teamIndex = teamIndex;
+    target.teamIndex = teamIndex === 1 ? 1 : 0;
     this.io?.to(roomCode).emit('room-updated', { room: room.lobby });
     return { ok: true };
   }
@@ -470,7 +590,7 @@ export class RoomManager {
     }
 
     room.lobby.status = 'in_progress';
-    room.persistedResult = false;
+    room.recordedInSession = false;
     room.game = createInitialGameState(room.lobby);
     room.lastBotStepAt = Date.now();
     this.io?.to(roomCode).emit('room-updated', { room: room.lobby });
@@ -483,7 +603,7 @@ export class RoomManager {
     if (!room) return { ok: false, error: 'Room not found.' };
     if (room.lobby.hostKey !== hostKey) return { ok: false, error: 'Only the host can start a rematch.' };
     room.lobby.status = 'in_progress';
-    room.persistedResult = false;
+    room.recordedInSession = false;
     room.game = createInitialGameState(room.lobby);
     room.lastBotStepAt = Date.now();
     this.io?.to(roomCode).emit('room-updated', { room: room.lobby });
@@ -493,7 +613,7 @@ export class RoomManager {
 
   executeGameAction(
     roomCode: string,
-    playerKey: string,
+    _playerKey: string,
     fn: (state: ActiveGameState) => EngineActionResult
   ): { ok: boolean; error?: string } {
     const room = this.rooms.get(roomCode);
@@ -525,16 +645,16 @@ export class RoomManager {
         room.lobby.status = 'finished';
         this.io.to(code).emit('room-updated', { room: room.lobby });
         this.io.to(code).emit('game-over', ev.payload);
-        void this.persistFinishedGame(room);
+        this.recordSessionHistory(room);
       }
     }
 
     this.io.to(code).emit('game-state-updated', { state: room.game });
   }
 
-  private async persistFinishedGame(room: ManagedRoom): Promise<void> {
-    if (room.persistedResult || !room.game) return;
-    room.persistedResult = true;
+  private recordSessionHistory(room: ManagedRoom): void {
+    if (room.recordedInSession || !room.game) return;
+    room.recordedInSession = true;
     const state = room.game;
     const map = getMapById(state.mapId);
 
@@ -545,36 +665,33 @@ export class RoomManager {
       return computePlayerNetWorth(state, map, b.playerKey) - computePlayerNetWorth(state, map, a.playerKey);
     });
 
-    await dbRepo.recordCompletedGame({
+    const winner = ranked[0];
+    this.sessionGameHistory.push({
       gameId: state.gameId,
       roomCode: state.roomCode,
       mapId: state.mapId,
       mode: state.mode,
-      startedAt: state.startedAt,
+      winnerName: winner?.displayName || 'Winner',
+      winnerCharacterId: winner?.characterId || CHARACTERS[0].id,
+      durationSeconds: Math.max(1, Math.round(((state.endedAt ?? Date.now()) - state.startedAt) / 1000)),
       endedAt: state.endedAt ?? Date.now(),
-      winnerKey: state.winnerKey,
-      players: ranked.map((p, idx) => {
-        const ownedCount = Object.values(state.ownership).filter((o) => o.ownerKey === p.playerKey).length;
-        const won = state.rules.teamMode
+      rankings: ranked.map((p, idx) => ({
+        playerKey: p.playerKey,
+        displayName: p.displayName,
+        characterId: p.characterId,
+        placement: idx + 1,
+        finalCash: p.cash,
+        finalNetWorth: computePlayerNetWorth(state, map, p.playerKey),
+        propertiesOwned: Object.values(state.ownership).filter((o) => o.ownerKey === p.playerKey).length,
+        won: state.rules.teamMode
           ? p.teamIndex !== null && p.teamIndex === state.winningTeamIndex
-          : p.playerKey === state.winnerKey;
-        return {
-          userId: p.userId,
-          playerKey: p.playerKey,
-          displayName: p.displayName,
-          characterId: p.characterId,
-          seatOrder: p.seatOrder,
-          teamIndex: p.teamIndex,
-          isBot: p.isBot,
-          finalCash: p.cash,
-          finalNetWorth: computePlayerNetWorth(state, map, p.playerKey),
-          propertiesOwned: ownedCount,
-          placement: idx + 1,
-          won,
-          isBankrupt: p.isBankrupt,
-        };
-      }),
+          : p.playerKey === state.winnerKey,
+      })),
     });
+
+    if (this.sessionGameHistory.length > 50) {
+      this.sessionGameHistory = this.sessionGameHistory.slice(-50);
+    }
   }
 
   postChatMessage(
@@ -588,7 +705,7 @@ export class RoomManager {
     const sender = room.lobby.players.find((p) => p.playerKey === senderKey);
     if (!sender) return { ok: false, error: 'Not in room.' };
 
-    const clean = text.trim().slice(0, 350);
+    const clean = text.replace(/[\r\n\t]/g, ' ').trim().slice(0, 300);
     if (!clean) return { ok: false, error: 'Message empty.' };
 
     const msg: ChatMessageItem = {
@@ -627,7 +744,6 @@ export class RoomManager {
       if (!game || game.phase === 'game_over') continue;
 
       const currentPlayer = game.players.find((p) => p.playerKey === game.currentTurnPlayerKey);
-      // Run bot steps smoothly every ~950ms
       const hasPendingBotTrade = game.trades.some((t) => {
         if (t.status !== 'pending') return false;
         const rec = game.players.find((p) => p.playerKey === t.recipientKey);
@@ -643,7 +759,6 @@ export class RoomManager {
         }
       }
 
-      // Enforce server-authoritative turn timer
       if (now >= game.turnDeadlineAt) {
         const res = handleTurnTimeout(game);
         if (res.ok) {

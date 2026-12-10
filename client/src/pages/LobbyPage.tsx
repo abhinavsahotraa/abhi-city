@@ -17,8 +17,6 @@ export const LobbyPage: React.FC = () => {
     characters,
     maps,
     chatMessages,
-    user,
-    profile,
     guestName,
     guestCharId,
     guestCustomization,
@@ -31,7 +29,7 @@ export const LobbyPage: React.FC = () => {
 
   const code = roomCode?.toUpperCase() || roomLobby?.roomCode || '';
 
-  // Auto-join or sync room if navigated directly via invite link
+  // Auto-join or sync room if navigated directly via invite link or page refresh
   useEffect(() => {
     if (!socket || !code) return;
     if (!roomLobby || roomLobby.roomCode !== code) {
@@ -39,13 +37,13 @@ export const LobbyPage: React.FC = () => {
         'join-room',
         {
           roomCode: code,
-          displayName: profile?.nickname || user?.username || guestName,
-          characterId: profile?.selectedCharacterId || guestCharId,
-          customization: profile?.customization || guestCustomization,
+          displayName: guestName,
+          characterId: guestCharId,
+          customization: guestCustomization,
         },
         (res: any) => {
           if (!res?.ok) {
-            showToast(res?.error || 'Room unavailable.', 'error');
+            showToast(res?.error || 'Room unavailable (it may have closed or server restarted).', 'error');
             navigate('/dashboard');
           } else if (res.game) {
             navigate(`/game/${code}`);
@@ -53,7 +51,7 @@ export const LobbyPage: React.FC = () => {
         }
       );
     }
-  }, [socket, code, roomLobby, navigate, showToast, profile, user, guestName, guestCharId, guestCustomization]);
+  }, [socket, code, roomLobby, navigate, showToast, guestName, guestCharId, guestCustomization]);
 
   // Redirect into live game board as soon as game starts
   useEffect(() => {
@@ -184,6 +182,11 @@ export const LobbyPage: React.FC = () => {
                               BOT
                             </span>
                           )}
+                          {!p.isConnected && !p.isBot && (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                              OFFLINE
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 mt-0.5">
                           <span className={`text-[11px] font-bold ${p.isReady ? 'text-[#19D3AE]' : 'text-amber-300'}`}>
@@ -295,23 +298,55 @@ export const LobbyPage: React.FC = () => {
           {/* Right: Host Map Switcher & Live Lobby Chat */}
           <div className="lg:col-span-5 space-y-6">
             {isHost && (
-              <div className="rounded-3xl border border-white/10 bg-[#17223B]/60 p-5 space-y-3">
-                <h3 className="font-display text-base font-black text-white">Map Selection (Host)</h3>
-                <div className="grid grid-cols-2 gap-2">
-                  {maps.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => socket?.emit('select-map', { mapId: m.id })}
-                      className={`rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
-                        roomLobby.mapId === m.id
-                          ? 'border-[#FFC857] bg-[#FFC857]/15 text-[#FFC857]'
-                          : 'border-white/10 bg-[#101827] text-slate-300'
-                      }`}
-                    >
-                      {m.name}
-                    </button>
-                  ))}
+              <div className="rounded-3xl border border-white/10 bg-[#17223B]/60 p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-base font-black text-white">Host Room Settings</h3>
+                  <span className="text-xs font-bold text-[#19D3AE]">
+                    Capacity: {roomLobby.players.length}/{roomLobby.rules.maxPlayers}
+                  </span>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                    Max Players ({roomLobby.rules.maxPlayers})
+                  </label>
+                  <div className="flex gap-1.5">
+                    {[2, 3, 4, 5, 6, 7, 8].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        disabled={n < roomLobby.players.length}
+                        onClick={() => socket?.emit('update-room-rules', { rules: { maxPlayers: n } })}
+                        className={`flex-1 rounded-lg py-1.5 text-xs font-black transition ${
+                          roomLobby.rules.maxPlayers === n
+                            ? 'bg-[#19D3AE] text-[#101827]'
+                            : 'bg-[#101827] text-slate-300 border border-white/10 disabled:opacity-30'
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                    Board Map
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {maps.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => socket?.emit('select-map', { mapId: m.id })}
+                        className={`rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                          roomLobby.mapId === m.id
+                            ? 'border-[#FFC857] bg-[#FFC857]/15 text-[#FFC857]'
+                            : 'border-white/10 bg-[#101827] text-slate-300'
+                        }`}
+                      >
+                        {m.name}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

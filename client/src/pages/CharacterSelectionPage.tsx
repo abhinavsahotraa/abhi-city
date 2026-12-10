@@ -3,7 +3,6 @@ import { Check, Palette, RotateCcw, Save } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { useApp } from '../context/AppContext';
 import { CharacterAvatar } from '../characters/CharacterAvatar';
-import { apiRequest } from '../services/api';
 import { CharacterCustomization } from '../types/game';
 import { audioEngine } from '../services/audio';
 
@@ -21,32 +20,21 @@ const COLOR_SWATCHES = [
 ];
 
 export const CharacterSelectionPage: React.FC = () => {
-  const {
-    user,
-    profile,
-    characters,
-    guestName,
-    guestCharId,
-    guestCustomization,
-    setGuestIdentity,
-    refreshProfile,
-    showToast,
-  } = useApp();
+  const { characters, guestSession, guestName, guestCharId, guestCustomization, saveGuestIdentity, showToast } =
+    useApp();
 
-  const [selectedId, setSelectedId] = useState(profile?.selectedCharacterId || guestCharId || 'char_01_peace_hippie');
-  const [nickname, setNickname] = useState(profile?.nickname || guestName || 'TycoonPlayer');
-  const [custom, setCustom] = useState<CharacterCustomization>(
-    profile?.customization || guestCustomization || { tokenRingColor: '#19D3AE' }
-  );
+  const [selectedId, setSelectedId] = useState(guestCharId || 'char_01_peace_hippie');
+  const [nickname, setNickname] = useState(guestName || 'GuestTycoon');
+  const [custom, setCustom] = useState<CharacterCustomization>(guestCustomization || { tokenRingColor: '#19D3AE' });
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (profile) {
-      setSelectedId(profile.selectedCharacterId);
-      setNickname(profile.nickname);
-      setCustom(profile.customization);
+    if (guestSession) {
+      setSelectedId(guestSession.characterId);
+      setNickname(guestSession.nickname);
+      setCustom(guestSession.customization);
     }
-  }, [profile]);
+  }, [guestSession]);
 
   const activeDef = characters.find((c) => c.id === selectedId) || characters[0];
 
@@ -80,26 +68,11 @@ export const CharacterSelectionPage: React.FC = () => {
   const handleSave = async () => {
     setSaving(true);
     audioEngine.playSfx('buy');
-    try {
-      const cleanName = nickname.trim().slice(0, 24) || 'Tycoon';
-      if (user) {
-        await apiRequest('/profile', {
-          method: 'PUT',
-          body: JSON.stringify({
-            nickname: cleanName,
-            selectedCharacterId: selectedId,
-            customization: custom,
-          }),
-        });
-        await refreshProfile();
-      } else {
-        setGuestIdentity(cleanName, selectedId, custom);
-      }
-      showToast('Character & style saved!', 'success');
-    } catch (err: any) {
-      showToast(err.message || 'Could not save character.', 'error');
-    } finally {
-      setSaving(false);
+    const cleanName = nickname.trim().slice(0, 24) || 'GuestTycoon';
+    const updated = await saveGuestIdentity(cleanName, selectedId, custom, true);
+    setSaving(false);
+    if (updated) {
+      showToast('Guest character & style saved!', 'success');
     }
   };
 
@@ -167,10 +140,11 @@ export const CharacterSelectionPage: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                    Display Nickname
+                    Guest Nickname
                   </label>
                   <input
                     type="text"
+                    minLength={2}
                     maxLength={24}
                     value={nickname}
                     onChange={(e) => setNickname(e.target.value)}
@@ -263,7 +237,7 @@ export const CharacterSelectionPage: React.FC = () => {
                   className="w-full flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#19D3AE] to-[#10B981] py-3.5 text-sm font-black text-[#101827] shadow-lg hover:brightness-110 transition"
                 >
                   <Save className="w-4 h-4" />
-                  {saving ? 'Saving...' : 'Save Character & Style'}
+                  {saving ? 'Saving...' : 'Save Guest Character & Style'}
                 </button>
               </>
             )}

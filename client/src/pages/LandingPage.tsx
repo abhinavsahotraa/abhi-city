@@ -6,12 +6,16 @@ import { useApp } from '../context/AppContext';
 import { CharacterAvatar } from '../characters/CharacterAvatar';
 import { AbhiCityLogo, FloatingCityDoodles } from '../components/CityDoodles';
 import { audioEngine } from '../services/audio';
+import { ConnectionBanner } from '../components/ConnectionBanner';
 
 export const LandingPage: React.FC = () => {
-  const { characters, maps } = useApp();
+  const { characters, maps, hasConfirmedGuestProfile } = useApp();
+
+  const playTarget = hasConfirmedGuestProfile ? '/dashboard' : '/play';
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-[#101827] text-white">
+      <ConnectionBanner />
       <FloatingCityDoodles />
 
       {/* Ambient Neon Glows */}
@@ -22,19 +26,18 @@ export const LandingPage: React.FC = () => {
       <header className="relative z-10 mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 sm:px-6 py-4 sm:py-5">
         <AbhiCityLogo />
         <div className="flex items-center gap-2 shrink-0">
+          <span className="hidden sm:inline-flex items-center rounded-xl border border-[#19D3AE]/30 bg-[#19D3AE]/10 px-3 py-1.5 text-xs font-bold text-[#19D3AE]">
+            Free Guest Multiplayer
+          </span>
           <Link
-            to="/login"
-            onClick={() => audioEngine.playSfx('click')}
-            className="rounded-xl border border-white/15 bg-white/5 px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-white/10 transition whitespace-nowrap"
+            to="/play"
+            onClick={() => {
+              audioEngine.unlock();
+              audioEngine.playSfx('click');
+            }}
+            className="rounded-xl bg-[#FFC857] px-3.5 sm:px-5 py-2 text-xs sm:text-sm font-black text-[#101827] hover:brightness-110 transition whitespace-nowrap"
           >
-            Log In
-          </Link>
-          <Link
-            to="/register"
-            onClick={() => audioEngine.playSfx('click')}
-            className="rounded-xl bg-[#FFC857] px-3 sm:px-4 py-2 text-xs sm:text-sm font-black text-[#101827] hover:brightness-110 transition whitespace-nowrap"
-          >
-            Sign Up
+            PLAY AS GUEST
           </Link>
         </div>
       </header>
@@ -44,7 +47,7 @@ export const LandingPage: React.FC = () => {
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
           <div className="lg:col-span-7 min-w-0 space-y-5 sm:space-y-6 text-center lg:text-left">
             <div className="inline-flex items-center gap-2 rounded-full border border-[#19D3AE]/35 bg-[#19D3AE]/10 px-3.5 py-1.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-widest text-[#19D3AE]">
-              <Sparkles className="w-3.5 h-3.5 shrink-0" /> Real-Time Online Multiplayer
+              <Sparkles className="w-3.5 h-3.5 shrink-0" /> Instant Guest Play • No Sign-Up Required
             </div>
 
             <h1 className="font-display text-3xl sm:text-6xl font-black tracking-tight leading-[1.06] break-words">
@@ -55,19 +58,19 @@ export const LandingPage: React.FC = () => {
             </h1>
 
             <p className="mx-auto lg:mx-0 max-w-xl text-sm sm:text-lg text-slate-300 leading-relaxed">
-              Roll the dice. Buy the world. Make deals. Become the richest player in Abhi City.
+              Roll the dice. Buy the world. Make deals. Pick a nickname and cartoon tycoon to play live with friends in seconds.
             </p>
 
             <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2.5 sm:gap-3 pt-2">
               <Link
-                to="/dashboard"
+                to={playTarget}
                 onClick={() => {
                   audioEngine.unlock();
                   audioEngine.playSfx('click');
                 }}
                 className="flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#19D3AE] to-[#10B981] px-5 sm:px-7 py-3 sm:py-4 text-sm sm:text-base font-black text-[#101827] shadow-[0_0_32px_rgba(25,211,174,0.45)] hover:scale-[1.03] active:scale-95 transition"
               >
-                PLAY NOW <ArrowRight className="w-4 h-4 sm:w-5 sm:h-5" />
+                PLAY AS GUEST <ArrowRight className="w-4 h-4 sm:w-5 sm:h-5" />
               </Link>
               <Link
                 to="/create-room"
@@ -185,7 +188,7 @@ export const LandingPage: React.FC = () => {
               icon: ShieldCheck,
               color: '#FFC857',
               title: 'Server-Authoritative Engine',
-              desc: 'Dice rolls, rent math, auctions, mortgages, timers, and bankruptcy are validated securely on the server with full reconnection.',
+              desc: 'Dice rolls, rent math, houses, hotels, mortgages, timers, and bankruptcy are validated securely on the server with reconnection.',
             },
             {
               icon: Handshake,
@@ -196,14 +199,14 @@ export const LandingPage: React.FC = () => {
             {
               icon: Users,
               color: '#38BDF8',
-              title: 'Friends, Teams & Smart Bots',
-              desc: 'Play public lobbies, private room codes, 2v2/team showdowns, or sharpen your tactics against AI bots.',
+              title: 'Instant Rooms, Teams & Bots',
+              desc: 'Host public lobbies, share private room codes with friends, form teams, or practice solo against AI bots.',
             },
             {
               icon: Trophy,
               color: '#FFC857',
-              title: 'Persistent Profiles & Stats',
-              desc: 'Track wins, net worth, match history, and customized character looks backed by MySQL.',
+              title: 'Zero-Account Guest Play',
+              desc: 'Jump straight into multiplayer with a unique server guest session — no email, password, or database required.',
             },
             {
               icon: Volume2,

@@ -6,26 +6,28 @@ import {
   CharacterDefinition,
   ChatMessageItem,
   MapConfig,
-  PlayerStatsRecord,
   RoomLobbyState,
   SoundPreferencesRecord,
-  UserProfileRecord,
 } from '../types/game';
-import { apiRequest, getOrCreateGuestKey, getStoredToken, setStoredToken } from '../services/api';
-import { getSocket, reconnectSocketWithAuth } from '../socket/socketClient';
+import {
+  apiRequest,
+  getStoredGuestSession,
+  saveStoredGuestSession,
+  StoredGuestSession,
+} from '../services/api';
+import { getSocket } from '../socket/socketClient';
 import { audioEngine } from '../services/audio';
 
-interface AuthUser {
-  id: number;
-  username: string;
-  email: string;
-}
+export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 
 interface AppContextValue {
-  loadingAuth: boolean;
-  user: AuthUser | null;
-  profile: UserProfileRecord | null;
-  stats: PlayerStatsRecord | null;
+  loadingBootstrap: boolean;
+  guestSession: StoredGuestSession | null;
+  hasConfirmedGuestProfile: boolean;
+  serverInstanceId: string | null;
+  serverRestartedNotice: boolean;
+  dismissServerRestartNotice: () => void;
+  connectionStatus: ConnectionStatus;
   soundPrefs: SoundPreferencesRecord;
   characters: CharacterDefinition[];
   maps: MapConfig[];
@@ -41,12 +43,13 @@ interface AppContextValue {
   blockedPlayers: Set<string>;
   toast: { id: number; text: string; kind: 'error' | 'info' | 'success' } | null;
   showToast: (text: string, kind?: 'error' | 'info' | 'success') => void;
-  setGuestIdentity: (name: string, charId: string, custom: CharacterCustomization) => void;
-  loginWithCredentials: (identifier: string, password: string) => Promise<void>;
-  registerAccount: (username: string, email: string, password: string, characterId: string) => Promise<void>;
-  logoutAccount: () => Promise<void>;
-  refreshProfile: () => Promise<void>;
-  updateSoundPrefs: (next: Partial<SoundPreferencesRecord>) => Promise<void>;
+  saveGuestIdentity: (
+    name: string,
+    charId: string,
+    custom: CharacterCustomization,
+    markConfirmed?: boolean
+  ) => Promise<StoredGuestSession | null>;
+  updateSoundPrefs: (next: Partial<SoundPreferencesRecord>) => void;
   toggleMutePlayer: (playerKey: string) => void;
   toggleBlockPlayer: (playerKey: string) => void;
   clearRoomState: () => void;
@@ -56,29 +59,21 @@ interface AppContextValue {
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
+const CONFIRMED_FLAG_KEY = 'abhi_city_guest_confirmed';
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [loadingAuth, setLoadingAuth] = useState(true);
-  const [user, setUser] = useState<AuthUser | null>(null);
-  const [profile, setProfile] = useState<UserProfileRecord | null>(null);
-  const [stats, setStats] = useState<PlayerStatsRecord | null>(null);
+  const [loadingBootstrap, setLoadingBootstrap] = useState(true);
+  const [guestSession, setGuestSession] = useState<StoredGuestSession | null>(() => getStoredGuestSession());
+  const [hasConfirmedGuestProfile, setHasConfirmedGuestProfile] = useState<boolean>(
+    () => localStorage.getItem(CONFIRMED_FLAG_KEY) === '1'
+  );
+  const [serverInstanceId, setServerInstanceId] = useState<string | null>(null);
+  const [serverRestartedNotice, setServerRestartedNotice] = useState(false);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
+
   const [soundPrefs, setSoundPrefs] = useState<SoundPreferencesRecord>(audioEngine.getPrefs());
   const [characters, setCharacters] = useState<CharacterDefinition[]>([]);
   const [maps, setMaps] = useState<MapConfig[]>([]);
-
-  const [guestName, setGuestName] = useState<string>(() => localStorage.getItem('abhi_city_guest_name') || 'TycoonGuest');
-  const [guestCharId, setGuestCharId] = useState<string>(
-    () => localStorage.getItem('abhi_city_guest_char') || 'char_01_peace_hippie'
-  );
-  const [guestCustomization, setGuestCustomization] = useState<CharacterCustomization>(() => {
-    try {
-      const raw = localStorage.getItem('abhi_city_guest_custom');
-      if (raw) return JSON.parse(raw);
-    } catch {
-      // ignore
-    }
-    return { tokenRingColor: '#19D3AE' };
-  });
 
   const [socket, setSocket] = useState<Socket | null>(null);
   const [roomLobby, setRoomLobby] = useState<RoomLobbyState | null>(null);
@@ -87,10 +82,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [mutedPlayers, setMutedPlayers] = useState<Set<string>>(new Set());
   const [blockedPlayers, setBlockedPlayers] = useState<Set<string>>(new Set());
   const [toast, setToast] = useState<{ id: number; text: string; kind: 'error' | 'info' | 'success' } | null>(null);
+
   const blockedRef = useRef(blockedPlayers);
   blockedRef.current = blockedPlayers;
+  const serverIdRef = useRef<string | null>(null);
 
-  const playerKey = user ? `user_${user.id}` : getOrCreateGuestKey();
+  const playerKey = guestSession?.guestId || '';
+  const guestName = guestSession?.nickname || 'GuestTycoon';
+  const guestCharId = guestSession?.characterId || 'char_01_peace_hippie';
+  const guestCustomization = guestSession?.customization || { tokenRingColor: '#19D3AE' };
 
   const showToast = useCallback((text: string, kind: 'error' | 'info' | 'success' = 'info') => {
     setToast({ id: Date.now(), text, kind });
@@ -112,56 +112,114 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.removeEventListener('pointerdown', onFirstGesture);
   }, []);
 
-  // Load characters, maps, and current auth session
+  // Bootstrap characters, maps, and server-validated guest session
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const [charRes, mapRes] = await Promise.all([
+        const stored = getStoredGuestSession();
+        const [charRes, mapRes, sessRes] = await Promise.all([
           apiRequest<{ characters: CharacterDefinition[] }>('/characters'),
           apiRequest<{ maps: MapConfig[] }>('/maps'),
+          apiRequest<{
+            restored: boolean;
+            serverRestarted: boolean;
+            serverInstanceId: string;
+            session: StoredGuestSession;
+          }>('/guest/session', {
+            method: 'POST',
+            body: JSON.stringify({
+              sessionToken: stored?.sessionToken,
+              nickname: stored?.nickname,
+              characterId: stored?.characterId,
+              customization: stored?.customization,
+            }),
+          }),
         ]);
+
         if (!active) return;
         setCharacters(charRes.characters);
         setMaps(mapRes.maps);
 
-        const token = getStoredToken();
-        if (token) {
-          try {
-            const me = await apiRequest<{
-              user: AuthUser;
-              profile: UserProfileRecord;
-              stats: PlayerStatsRecord;
-              soundPreferences: SoundPreferencesRecord;
-            }>('/auth/me');
-            if (!active) return;
-            setUser(me.user);
-            setProfile(me.profile);
-            setStats(me.stats);
-            if (me.soundPreferences) {
-              setSoundPrefs(me.soundPreferences);
-              audioEngine.setPrefs(me.soundPreferences);
-            }
-          } catch {
-            setStoredToken(null);
-          }
+        const nextSession: StoredGuestSession = {
+          ...sessRes.session,
+          serverInstanceId: sessRes.serverInstanceId,
+        };
+        saveStoredGuestSession(nextSession);
+        setGuestSession(nextSession);
+        setServerInstanceId(sessRes.serverInstanceId);
+        serverIdRef.current = sessRes.serverInstanceId;
+
+        if (sessRes.serverRestarted) {
+          setServerRestartedNotice(true);
         }
       } catch (err) {
-        console.error('Init bootstrap failed:', err);
+        console.error('Guest bootstrap failed:', err);
+        showToast('Could not connect to game server. Retrying...', 'error');
       } finally {
-        if (active) setLoadingAuth(false);
+        if (active) setLoadingBootstrap(false);
       }
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [showToast]);
 
-  // Attach Socket.IO listeners
+  // Attach Socket.IO listeners once bootstrap completes
   useEffect(() => {
-    if (loadingAuth) return;
-    const s = getSocket(guestName);
+    if (loadingBootstrap) return;
+    const s = getSocket(guestSession);
     setSocket(s);
+    setConnectionStatus(s.connected ? 'connected' : 'connecting');
+
+    const onConnect = () => {
+      setConnectionStatus('connected');
+    };
+
+    const onDisconnect = () => {
+      setConnectionStatus('reconnecting');
+    };
+
+    const onReconnectAttempt = () => {
+      setConnectionStatus('reconnecting');
+    };
+
+    const onConnectError = () => {
+      setConnectionStatus('disconnected');
+    };
+
+    const onGuestSession = (data: {
+      session: StoredGuestSession;
+      serverInstanceId: string;
+      serverRestarted?: boolean;
+    }) => {
+      const next: StoredGuestSession = {
+        ...data.session,
+        serverInstanceId: data.serverInstanceId,
+      };
+      saveStoredGuestSession(next);
+      setGuestSession(next);
+
+      if (serverIdRef.current && serverIdRef.current !== data.serverInstanceId) {
+        setServerRestartedNotice(true);
+        setRoomLobby(null);
+        setGameState(null);
+        showToast('Game server restarted. Previous in-memory matches were reset.', 'info');
+      } else if (data.serverRestarted) {
+        setServerRestartedNotice(true);
+      }
+
+      serverIdRef.current = data.serverInstanceId;
+      setServerInstanceId(data.serverInstanceId);
+
+      // Update socket auth payload for future reconnects
+      s.auth = {
+        sessionToken: next.sessionToken,
+        guestName: next.nickname,
+        characterId: next.characterId,
+        customization: next.customization,
+      };
+    };
 
     const onRoomCreated = (data: { room: RoomLobbyState }) => {
       setRoomLobby(data.room);
@@ -169,6 +227,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const onRoomUpdated = (data: { room: RoomLobbyState }) => {
       setRoomLobby(data.room);
+    };
+    const onRoomNotFound = (data: { message: string }) => {
+      setRoomLobby(null);
+      setGameState(null);
+      showToast(data.message || 'Room no longer exists.', 'error');
     };
     const onPlayerJoined = () => audioEngine.playSfx('join');
     const onPlayerLeft = () => audioEngine.playSfx('leave');
@@ -184,7 +247,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const onPropertyPurchased = () => audioEngine.playSfx('buy');
     const onRentPaid = () => audioEngine.playSfx('rent');
     const onTurnChanged = (data: { currentTurnPlayerKey: string }) => {
-      if (data.currentTurnPlayerKey === playerKey) {
+      const currentKey = getStoredGuestSession()?.guestId;
+      if (currentKey && data.currentTurnPlayerKey === currentKey) {
         audioEngine.playSfx('turn');
       }
     };
@@ -198,8 +262,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast(data.message, 'error');
     };
 
+    s.on('connect', onConnect);
+    s.on('disconnect', onDisconnect);
+    s.on('connect_error', onConnectError);
+    s.io.on('reconnect_attempt', onReconnectAttempt);
+    s.on('guest-session', onGuestSession);
     s.on('room-created', onRoomCreated);
     s.on('room-updated', onRoomUpdated);
+    s.on('room-not-found', onRoomNotFound);
     s.on('player-joined', onPlayerJoined);
     s.on('player-left', onPlayerLeft);
     s.on('game-started', onGameStarted);
@@ -215,8 +285,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     s.on('error-message', onErrorMessage);
 
     return () => {
+      s.off('connect', onConnect);
+      s.off('disconnect', onDisconnect);
+      s.off('connect_error', onConnectError);
+      s.io.off('reconnect_attempt', onReconnectAttempt);
+      s.off('guest-session', onGuestSession);
       s.off('room-created', onRoomCreated);
       s.off('room-updated', onRoomUpdated);
+      s.off('room-not-found', onRoomNotFound);
       s.off('player-joined', onPlayerJoined);
       s.off('player-left', onPlayerLeft);
       s.off('game-started', onGameStarted);
@@ -231,93 +307,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       s.off('chat-message', onChatMessage);
       s.off('error-message', onErrorMessage);
     };
-  }, [loadingAuth, playerKey, guestName, showToast]);
+  }, [loadingBootstrap, showToast]);
 
-  const setGuestIdentity = (name: string, charId: string, custom: CharacterCustomization) => {
-    setGuestName(name);
-    setGuestCharId(charId);
-    setGuestCustomization(custom);
-    localStorage.setItem('abhi_city_guest_name', name);
-    localStorage.setItem('abhi_city_guest_char', charId);
-    localStorage.setItem('abhi_city_guest_custom', JSON.stringify(custom));
-  };
-
-  const loginWithCredentials = async (identifier: string, password: string) => {
-    const res = await apiRequest<{
-      token: string;
-      user: AuthUser;
-      profile: UserProfileRecord;
-      stats: PlayerStatsRecord;
-      soundPreferences: SoundPreferencesRecord;
-    }>('/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ identifier, password }),
-    });
-    setStoredToken(res.token);
-    setUser(res.user);
-    setProfile(res.profile);
-    setStats(res.stats);
-    if (res.soundPreferences) {
-      setSoundPrefs(res.soundPreferences);
-      audioEngine.setPrefs(res.soundPreferences);
+  const saveGuestIdentity = async (
+    name: string,
+    charId: string,
+    custom: CharacterCustomization,
+    markConfirmed = true
+  ): Promise<StoredGuestSession | null> => {
+    const cleanName = name.trim().slice(0, 24) || 'GuestTycoon';
+    if (markConfirmed) {
+      localStorage.setItem(CONFIRMED_FLAG_KEY, '1');
+      setHasConfirmedGuestProfile(true);
     }
-    setSocket(reconnectSocketWithAuth());
-  };
 
-  const registerAccount = async (username: string, email: string, password: string, characterId: string) => {
-    const res = await apiRequest<{
-      token: string;
-      user: AuthUser;
-      profile: UserProfileRecord;
-      stats: PlayerStatsRecord;
-      soundPreferences: SoundPreferencesRecord;
-    }>('/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({ username, email, password, characterId }),
-    });
-    setStoredToken(res.token);
-    setUser(res.user);
-    setProfile(res.profile);
-    setStats(res.stats);
-    if (res.soundPreferences) {
-      setSoundPrefs(res.soundPreferences);
-      audioEngine.setPrefs(res.soundPreferences);
-    }
-    setSocket(reconnectSocketWithAuth());
-  };
-
-  const logoutAccount = async () => {
     try {
-      await apiRequest('/auth/logout', { method: 'POST' });
-    } catch {
-      // ignore
+      const res = await apiRequest<{ serverInstanceId: string; session: StoredGuestSession }>('/guest/session', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionToken: guestSession?.sessionToken,
+          nickname: cleanName,
+          characterId: charId,
+          customization: custom,
+        }),
+      });
+      const updated: StoredGuestSession = {
+        ...res.session,
+        serverInstanceId: res.serverInstanceId,
+      };
+      saveStoredGuestSession(updated);
+      setGuestSession(updated);
+      if (socket) {
+        socket.auth = {
+          sessionToken: updated.sessionToken,
+          guestName: updated.nickname,
+          characterId: updated.characterId,
+          customization: updated.customization,
+        };
+        socket.emit('update-guest-profile', {
+          nickname: updated.nickname,
+          characterId: updated.characterId,
+          customization: updated.customization,
+        });
+      }
+      return updated;
+    } catch (err: any) {
+      showToast(err.message || 'Could not update guest session.', 'error');
+      return null;
     }
-    setStoredToken(null);
-    setUser(null);
-    setProfile(null);
-    setStats(null);
-    setRoomLobby(null);
-    setGameState(null);
-    setSocket(reconnectSocketWithAuth(guestName));
   };
 
-  const refreshProfile = async () => {
-    if (!getStoredToken()) return;
-    const res = await apiRequest<{ profile: UserProfileRecord; stats: PlayerStatsRecord }>('/profile');
-    setProfile(res.profile);
-    setStats(res.stats);
-  };
-
-  const updateSoundPrefs = async (next: Partial<SoundPreferencesRecord>) => {
+  const updateSoundPrefs = (next: Partial<SoundPreferencesRecord>) => {
     const merged = { ...soundPrefs, ...next };
     setSoundPrefs(merged);
     audioEngine.setPrefs(merged);
-    if (user) {
-      await apiRequest('/profile/sound', {
-        method: 'PUT',
-        body: JSON.stringify(merged),
-      }).catch(() => undefined);
-    }
   };
 
   const toggleMutePlayer = (key: string) => {
@@ -348,10 +391,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   return (
     <AppContext.Provider
       value={{
-        loadingAuth,
-        user,
-        profile,
-        stats,
+        loadingBootstrap,
+        guestSession,
+        hasConfirmedGuestProfile,
+        serverInstanceId,
+        serverRestartedNotice,
+        dismissServerRestartNotice: () => setServerRestartedNotice(false),
+        connectionStatus,
         soundPrefs,
         characters,
         maps,
@@ -367,11 +413,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         blockedPlayers,
         toast,
         showToast,
-        setGuestIdentity,
-        loginWithCredentials,
-        registerAccount,
-        logoutAccount,
-        refreshProfile,
+        saveGuestIdentity,
         updateSoundPrefs,
         toggleMutePlayer,
         toggleBlockPlayer,

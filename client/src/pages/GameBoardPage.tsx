@@ -21,6 +21,7 @@ import { DebtModal } from '../components/board/DebtModal';
 import { GameOverModal } from '../components/board/GameOverModal';
 import { CharacterAvatar } from '../characters/CharacterAvatar';
 import { audioEngine } from '../services/audio';
+import { ConnectionBanner } from '../components/ConnectionBanner';
 
 export const GameBoardPage: React.FC = () => {
   const { roomCode } = useParams<{ roomCode: string }>();
@@ -49,6 +50,7 @@ export const GameBoardPage: React.FC = () => {
   const [chatText, setChatText] = useState('');
   const [isRollingAnim, setIsRollingAnim] = useState(false);
   const [secondsRemaining, setSecondsRemaining] = useState(60);
+  const [missingRoomMessage, setMissingRoomMessage] = useState<string | null>(null);
 
   const code = roomCode?.toUpperCase() || gameState?.roomCode || '';
 
@@ -56,7 +58,11 @@ export const GameBoardPage: React.FC = () => {
   useEffect(() => {
     if (!socket || !code) return;
     if (!gameState || gameState.roomCode !== code) {
-      socket.emit('request-game-state', { roomCode: code });
+      socket.emit('request-game-state', { roomCode: code }, (res: any) => {
+        if (res && !res.ok) {
+          setMissingRoomMessage(res.error || `Room "${code}" no longer exists.`);
+        }
+      });
     }
   }, [socket, code, gameState]);
 
@@ -84,15 +90,23 @@ export const GameBoardPage: React.FC = () => {
 
   if (!gameState || !map) {
     return (
-      <div className="min-h-screen bg-[#101827] text-white flex flex-col items-center justify-center gap-4 p-6">
-        <div className="font-display text-2xl font-black text-[#19D3AE]">Loading ABHI CITY Board...</div>
-        <button
-          type="button"
-          onClick={() => navigate('/dashboard')}
-          className="rounded-xl border border-white/15 px-4 py-2 text-sm font-bold text-slate-300"
-        >
-          Back to Dashboard
-        </button>
+      <div className="min-h-screen bg-[#101827] text-white flex flex-col">
+        <ConnectionBanner />
+        <div className="flex-1 flex flex-col items-center justify-center gap-4 p-6 text-center">
+          <div className="font-display text-2xl font-black text-[#19D3AE]">
+            {missingRoomMessage ? 'Match Unavailable' : 'Connecting to ABHI CITY Board...'}
+          </div>
+          {missingRoomMessage && (
+            <p className="max-w-md text-sm text-slate-300">{missingRoomMessage}</p>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate('/dashboard')}
+            className="rounded-xl bg-[#19D3AE] px-5 py-2.5 text-sm font-black text-[#101827]"
+          >
+            Back to Dashboard
+          </button>
+        </div>
       </div>
     );
   }
@@ -127,6 +141,7 @@ export const GameBoardPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#101827] text-white flex flex-col overflow-x-hidden">
+      <ConnectionBanner />
       {/* Compact Game Top Bar */}
       <header className="border-b border-white/10 bg-[#0B1220]/90 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
@@ -206,8 +221,13 @@ export const GameBoardPage: React.FC = () => {
       <main className="flex-1 mx-auto w-full max-w-[1540px] px-2 sm:px-4 py-3 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start pb-24 lg:pb-6">
         {/* Left Sidebar (Desktop): Players & Portfolio */}
         <aside className="hidden lg:flex lg:col-span-3 flex-col gap-3">
-          <div className="rounded-3xl border border-white/10 bg-[#17223B]/70 p-4 space-y-2.5">
-            <h2 className="font-display text-sm font-black uppercase tracking-wider text-slate-300">Players</h2>
+          <div className="rounded-3xl border border-white/10 bg-[#17223B]/70 p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-sm font-black uppercase tracking-wider text-slate-300">
+                Players ({gameState.players.length})
+              </h2>
+            </div>
+            <div className="max-h-[450px] overflow-y-auto space-y-2 pr-1">
             {gameState.players.map((p) => {
               const active = p.playerKey === gameState.currentTurnPlayerKey;
               const ownedCount = Object.values(gameState.ownership).filter((o) => o.ownerKey === p.playerKey).length;
@@ -215,18 +235,21 @@ export const GameBoardPage: React.FC = () => {
               return (
                 <div
                   key={p.playerKey}
-                  className={`rounded-2xl border p-3 transition ${
+                  className={`rounded-2xl border p-2.5 transition ${
                     active ? 'border-[#19D3AE] bg-[#19D3AE]/10 shadow-[0_0_20px_rgba(25,211,174,0.12)]' : 'border-white/10 bg-[#101827]/75'
                   } ${p.isBankrupt ? 'opacity-45' : ''}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <CharacterAvatar characterId={p.characterId} characters={characters} customization={p.customization} size={38} />
+                      <CharacterAvatar characterId={p.characterId} characters={characters} customization={p.customization} size={34} />
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-bold text-white">{p.displayName}</span>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <span className="truncate text-xs sm:text-sm font-bold text-white">{p.displayName}</span>
                           {p.isBot && <span className="rounded bg-[#8B5CF6]/30 px-1 text-[9px] font-black text-purple-200">AI</span>}
                           {p.inPrison && <span className="rounded bg-amber-500/25 px-1 text-[9px] font-black text-amber-300">JAIL</span>}
+                          {!p.isConnected && !p.isBot && (
+                            <span className="rounded bg-rose-500/20 px-1 text-[9px] font-bold text-rose-300">OFFLINE</span>
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-400">
                           {ownedCount} properties {p.teamIndex !== null ? `• Team ${p.teamIndex + 1}` : ''}
@@ -272,6 +295,7 @@ export const GameBoardPage: React.FC = () => {
                 </div>
               );
             })}
+            </div>
           </div>
 
           {/* My Portfolio Card */}

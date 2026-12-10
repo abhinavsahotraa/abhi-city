@@ -22,6 +22,8 @@ import { GameOverModal } from '../components/board/GameOverModal';
 import { CharacterAvatar } from '../characters/CharacterAvatar';
 import { audioEngine } from '../services/audio';
 import { ConnectionBanner } from '../components/ConnectionBanner';
+import { useBoardChoreography } from '../hooks/useBoardChoreography';
+import { MoneyChangeAnimation } from '../components/board/MoneyChangeAnimation';
 
 export const GameBoardPage: React.FC = () => {
   const { roomCode } = useParams<{ roomCode: string }>();
@@ -48,7 +50,7 @@ export const GameBoardPage: React.FC = () => {
   const [mobileSheet, setMobileSheet] = useState<'none' | 'chat' | 'assets'>('none');
   const [chatChannel, setChatChannel] = useState<'global' | 'team'>('global');
   const [chatText, setChatText] = useState('');
-  const [isRollingAnim, setIsRollingAnim] = useState(false);
+  const [rollSubmitting, setRollSubmitting] = useState(false);
   const [secondsRemaining, setSecondsRemaining] = useState(60);
   const [missingRoomMessage, setMissingRoomMessage] = useState<string | null>(null);
 
@@ -88,6 +90,16 @@ export const GameBoardPage: React.FC = () => {
     return maps.find((m) => m.id === gameState?.mapId) || maps[0];
   }, [maps, gameState?.mapId]);
 
+  const choreography = useBoardChoreography(socket, gameState, map, soundPrefs.reducedMotion);
+  const rollLocked =
+    rollSubmitting || choreography.dicePhase === 'initial' || choreography.dicePhase === 'spinning';
+
+  useEffect(() => {
+    if (choreography.dicePhase === 'settling' || choreography.dicePhase === 'settled' || gameState?.phase !== 'await_roll') {
+      setRollSubmitting(false);
+    }
+  }, [choreography.dicePhase, gameState?.phase]);
+
   if (!gameState || !map) {
     return (
       <div className="min-h-screen bg-[#101827] text-white flex flex-col">
@@ -121,12 +133,12 @@ export const GameBoardPage: React.FC = () => {
     gameState.pendingPurchaseTileIndex !== null ? map.tiles[gameState.pendingPurchaseTileIndex] : null;
 
   const handleRollDice = () => {
-    if (!socket) return;
+    if (!socket || rollLocked) return;
     audioEngine.unlock();
     audioEngine.playSfx('diceRoll');
-    setIsRollingAnim(true);
-    setTimeout(() => setIsRollingAnim(false), 480);
+    setRollSubmitting(true);
     socket.emit('roll-dice');
+    setTimeout(() => setRollSubmitting(false), 1800);
   };
 
   const sendChat = (e: React.FormEvent) => {
@@ -203,24 +215,30 @@ export const GameBoardPage: React.FC = () => {
           return (
             <div
               key={p.playerKey}
-              className={`shrink-0 flex items-center gap-2 rounded-xl border px-2.5 py-1.5 ${
-                active ? 'border-[#19D3AE] bg-[#19D3AE]/15' : 'border-white/10 bg-[#101827]'
+              style={{ borderColor: active ? p.tokenColor : undefined }}
+              className={`shrink-0 flex items-center gap-2 rounded-xl border px-2.5 py-1.5 transition ${
+                active ? 'bg-[#19D3AE]/15 shadow-[0_0_12px_rgba(25,211,174,0.2)]' : 'border-white/10 bg-[#101827]'
               } ${p.isBankrupt ? 'opacity-40' : ''}`}
             >
               <CharacterAvatar characterId={p.characterId} characters={characters} customization={p.customization} size={26} />
               <div className="leading-tight">
                 <div className="text-[11px] font-bold text-white truncate max-w-[80px]">{p.displayName}</div>
-                <div className="text-[11px] font-black text-[#FFC857]">${p.cash}</div>
+                <MoneyChangeAnimation
+                  amount={p.cash}
+                  delta={choreography.cashDeltas[p.playerKey]}
+                  reducedMotion={soundPrefs.reducedMotion}
+                  className="text-[11px]"
+                />
               </div>
             </div>
           );
         })}
       </div>
 
-      {/* Main 3-Column Desktop / Stacked Mobile Arena */}
-      <main className="flex-1 mx-auto w-full max-w-[1540px] px-2 sm:px-4 py-3 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start pb-24 lg:pb-6">
+      {/* Main 3-Column Desktop (Hero Board Center) / Stacked Mobile Arena */}
+      <main className="flex-1 mx-auto w-full max-w-[1620px] px-2 sm:px-4 py-3 grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)_265px] xl:grid-cols-[280px_minmax(0,1fr)_295px] gap-4 items-start pb-24 lg:pb-6">
         {/* Left Sidebar (Desktop): Players & Portfolio */}
-        <aside className="hidden lg:flex lg:col-span-3 flex-col gap-3">
+        <aside className="hidden lg:flex flex-col gap-3">
           <div className="rounded-3xl border border-white/10 bg-[#17223B]/70 p-4 space-y-2">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-sm font-black uppercase tracking-wider text-slate-300">
@@ -235,8 +253,12 @@ export const GameBoardPage: React.FC = () => {
               return (
                 <div
                   key={p.playerKey}
+                  style={{
+                    borderColor: active ? p.tokenColor : undefined,
+                    boxShadow: active ? `0 0 22px ${p.tokenColor}30` : undefined,
+                  }}
                   className={`rounded-2xl border p-2.5 transition ${
-                    active ? 'border-[#19D3AE] bg-[#19D3AE]/10 shadow-[0_0_20px_rgba(25,211,174,0.12)]' : 'border-white/10 bg-[#101827]/75'
+                    active ? 'bg-white/[0.07]' : 'border-white/10 bg-[#101827]/75'
                   } ${p.isBankrupt ? 'opacity-45' : ''}`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -258,7 +280,12 @@ export const GameBoardPage: React.FC = () => {
                     </div>
 
                     <div className="text-right shrink-0">
-                      <div className="text-sm font-black text-[#FFC857]">${p.cash}</div>
+                      <MoneyChangeAnimation
+                        amount={p.cash}
+                        delta={choreography.cashDeltas[p.playerKey]}
+                        reducedMotion={soundPrefs.reducedMotion}
+                        className="text-sm"
+                      />
                       {!isMe && !p.isBot && (
                         <div className="flex items-center justify-end gap-1 mt-1">
                           <button
@@ -334,13 +361,23 @@ export const GameBoardPage: React.FC = () => {
         </aside>
 
         {/* Center Column: Square Game Board */}
-        <section className="lg:col-span-6 min-w-0 flex items-center justify-center">
+        <section className="min-w-0 flex items-center justify-center">
           <GameBoard
             map={map}
             gameState={gameState}
             characters={characters}
             myPlayerKey={playerKey}
-            isRollingAnim={isRollingAnim}
+            visualPositions={choreography.visualPositions}
+            activeHopTile={choreography.activeHopTile}
+            dicePhase={choreography.dicePhase}
+            displayedDice={choreography.displayedDice}
+            rollerName={choreography.rollerName}
+            purchaseBanner={choreography.purchaseBanner}
+            rentHighlightTileId={choreography.rentHighlightTileId}
+            startCelebration={choreography.startCelebration}
+            jailNotice={choreography.jailNotice}
+            cardPopup={choreography.cardPopup}
+            onDismissCard={choreography.dismissCardPopup}
             onSelectTile={(tile) => {
               audioEngine.playSfx('click');
               setSelectedTile(tile);
@@ -351,11 +388,12 @@ export const GameBoardPage: React.FC = () => {
             onEndTurn={() => socket?.emit('end-turn')}
             onPayPrisonFine={(useCard) => socket?.emit('pay-prison-fine', { useCard })}
             secondsRemaining={secondsRemaining}
+            rollLocked={rollLocked}
           />
         </section>
 
         {/* Right Sidebar (Desktop): Live Activity Log & Chat */}
-        <aside className="hidden lg:flex lg:col-span-3 flex-col gap-3 h-[760px]">
+        <aside className="hidden lg:flex flex-col gap-3 h-[min(86vh,860px)]">
           <div className="rounded-3xl border border-white/10 bg-[#17223B]/70 p-4 flex flex-col h-1/2">
             <h2 className="font-display text-sm font-black uppercase tracking-wider text-slate-300 pb-2 border-b border-white/10">
               Activity Feed
@@ -447,10 +485,11 @@ export const GameBoardPage: React.FC = () => {
           {isMyTurn && gameState.phase === 'await_roll' && (
             <button
               type="button"
+              disabled={rollLocked}
               onClick={handleRollDice}
-              className="rounded-xl bg-[#19D3AE] px-4 py-2.5 text-xs font-black text-[#101827]"
+              className="rounded-xl bg-[#19D3AE] px-4 py-2.5 text-xs font-black text-[#101827] disabled:opacity-50"
             >
-              ROLL DICE
+              {rollLocked ? 'ROLLING...' : 'ROLL DICE'}
             </button>
           )}
           {isMyTurn && gameState.phase === 'await_buy_decision' && pendingTile && (
@@ -553,6 +592,7 @@ export const GameBoardPage: React.FC = () => {
         tile={selectedTile}
         map={map}
         gameState={gameState}
+        characters={characters}
         myPlayerKey={playerKey}
         onClose={() => setSelectedTile(null)}
         onBuild={(tileId) => socket?.emit('build-house', { tileId })}

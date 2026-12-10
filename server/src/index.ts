@@ -15,6 +15,13 @@ export async function createAppServer() {
   await dbRepo.init();
 
   const app = express();
+  app.get('/', (_req, res) => {
+    res.json({
+      status: 'online',
+      message: 'ABHI CITY server is running!',
+    });
+  });
+
   const httpServer = http.createServer(app);
 
   app.use(helmet({ crossOriginResourcePolicy: false }));
